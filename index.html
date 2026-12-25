@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src 'self' https: data:; connect-src https://api.spotify.com https://accounts.spotify.com">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src 'self' https: data:; connect-src https://musicbrainz.org https://api.spotify.com https://accounts.spotify.com">
 <title>Ajout automatique artiste</title>
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
@@ -65,6 +65,7 @@ button:focus-visible{outline:2px solid var(--led);outline-offset:2px}
 #vignette{width:64px;height:64px;flex-shrink:0;object-fit:contain;background:var(--puits)}
 #fiche>div{min-width:0;flex:1}
 #fiche{position:relative}#versSpotify{position:absolute;inset:-6px;background:none;padding:0;border-radius:5px}#versSpotify:active{background:rgba(128,128,128,.18)}
+.defile{flex:1;min-height:0;overflow-y:auto;margin:10px -4px 8px;padding:4px}#auto{width:100%;min-height:56px;font-size:18px;padding:0 16px}#auto .led{width:13px;height:13px}
 #themes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}
 .theme{padding:8px;border-radius:5px;background:var(--touche);box-shadow:var(--haut);text-align:left;font-size:16px;font-weight:500}
 .theme[aria-pressed=true]{outline:3px solid var(--led)}
@@ -176,11 +177,14 @@ h2{font-size:30px;line-height:36px}
 </section>
 <section id="voletOptions" class="volet" hidden>
 <header><h2>Options</h2><button class="lien" data-fermer>Fermer</button></header>
-<p>Choisis ta platine.</p>
+<div class="defile">
+<button id="auto" class="touche" aria-pressed="false"><span>Genre automatique</span><span class="led"></span></button>
+<p id="autoInfo"></p>
+<p style="margin-top:20px;color:var(--encre);font-weight:600">Platine</p>
 <div id="themes"></div>
-<div style="flex:1"></div>
+</div>
 <button id="deconnexion" class="lien">Se déconnecter de Spotify</button>
-<p style="text-align:center;font-size:14px;margin:0">Version web 6</p>
+<p style="text-align:center;font-size:14px;margin:0">Version web 9</p>
 </section>
 <section id="voletLikes" class="volet" hidden>
 <header><h2>Mes likes</h2><button class="lien" data-fermer>Fermer</button></header>
@@ -339,7 +343,7 @@ function chargerPlaylists() {
     const l = [];
     for (let o = 0; ; o += 50) {
       const p = await api('GET', '/me/playlists?limit=50&offset=' + o);
-      for (const x of p.items || []) if (x && x.owner && x.owner.id === etat.moi) l.push({ id: x.id, nom: x.name });
+      for (const x of p.items || []) if (x && x.owner && x.owner.id === etat.moi) l.push({ id: x.id, nom: x.name, snap: x.snapshot_id });
       if (!p.next) break;
     }
     /* Une playlist tout juste creee peut tarder a apparaitre dans la liste */
@@ -348,7 +352,7 @@ function chargerPlaylists() {
     playlists = l; chargeesLe = Date.now();
     for (const g of etat.genres) { const p = g.id && l.find((x) => x.id === g.id); if (p) g.nom = p.nom; else g.id = null; }
     for (const k of Object.keys(etat.artistes)) if (!l.some((x) => x.id === etat.artistes[k])) delete etat.artistes[k];
-    sauver(); dessiner();
+    sauver(); dessiner(); if (etat.auto) analyser();
   })().finally(() => { chargement = null; });
   return chargement;
 }
@@ -395,12 +399,14 @@ function noter(uri) { etat.ranges = etat.ranges.filter((u) => u !== uri); etat.r
 let sport = false, eclair = null, veille = null;
 function cibles() {
   if (!courant) return [];
-  if (sport) return courant.artistes.slice(0, 1).map((a) => ({ artiste: a }));
-  return courant.artistes.filter((a) => selA.has(a.id)).map((a) => ({ artiste: a })).concat(etat.genres.filter((g) => selG.has(norm(g.nom))).map((g) => ({ genre: g })));
+  if (sport) return courant.artistes.slice(0, 1).map((a) => ({ artiste: a })).concat(etat.auto ? proposes.map((g) => ({ genre: g })) : []);
+  return courant.artistes.filter((a) => selA.has(a.id)).map((a) => ({ artiste: a })).concat(genresVus().filter((g) => selG.has(cleG(g))).map((g) => ({ genre: g })));
 }
 async function ranger() {
-  const t = courant, c = cibles(); if (!t || !c.length || occupe || !confirme) return;
+  const t = courant; let c = cibles(); if (!t || !c.length || occupe || !confirme) return;
   occupe = true; dessiner();
+  if (rechercheG && genreTouche !== t.uri) { await Promise.race([rechercheG, dodo(5000)]); if (courant === t) c = cibles(); }
+  if (courant === t && !sport) retenir(t);
   const bilan = { ajouts: [], deja: [] };
   try {
     await pretes();
@@ -431,6 +437,161 @@ async function annuler() {
   finally { occupe = false; sauver(); dessiner(); }
 }
 
+/* ---------- Genre automatique ----------
+   Sans IA. Ordre : correction de Romain, groupe deja range dans une playlist de genre, puis genres
+   MusicBrainz rapproches par la table ci-dessous. Ne cree jamais de playlist de genre. */
+const PLAYLISTS_AUTO = { folk: ['folk'], heavy: ['heavy'], drone: ['drone'], avant: ['metal avant-garde', 'metal avant garde'], psyche: ['rock psyche'], metalcore: ['metalcore'], doom: ['doom'], deathcore: ['deathcore'], wave: ['my wave'], brutal: ['brutal death'], grind: ['grindcore'], indus: ['indus'], nu: ['nu-metal', 'nu metal'], hardcore: ['hardcore'], death: ['death'], black: ['black'], postblack: ['post-black/blackgaze', 'post-black', 'blackgaze'], synth: ['synth project'], rap: ['rap legends', 'raps legends', 'rap'], thrash: ['thrash', 'thrash metal'] };
+const RAPPROCHER = {}; const famille = (cibles, noms) => noms.split(',').forEach((n) => { RAPPROCHER[n.trim()] = cibles; });
+famille(['postblack', 'black'], 'blackgaze,post black metal,post black');
+famille(['black', 'postblack'], 'atmospheric black metal,depressive black metal,dsbm,depressive suicidal black metal');
+famille(['black'], 'black metal,symphonic black metal,melodic black metal,raw black metal,war metal,bestial black metal,progressive black metal,dissonant black metal,black n roll');
+famille(['black', 'folk'], 'pagan black metal,viking black metal');
+famille(['black', 'thrash', 'heavy'], 'black thrash,blackened thrash metal,blackened thrash');
+famille(['death', 'black'], 'blackened death metal,black death metal');
+famille(['death'], 'death metal,melodic death metal,technical death metal,progressive death metal,old school death metal,dissonant death metal,atmospheric death metal,death n roll,swedish death metal');
+famille(['brutal', 'death'], 'brutal death metal,slam death metal,slam,slamming brutal death metal,technical brutal death metal');
+famille(['doom', 'death'], 'death doom metal,death doom');
+famille(['deathcore', 'death'], 'deathcore,blackened deathcore,symphonic deathcore,downtempo deathcore');
+famille(['grind', 'brutal'], 'grindcore,goregrind,deathgrind,powerviolence,cybergrind,pornogrind,noisegrind');
+famille(['doom'], 'doom metal,funeral doom metal,funeral doom,epic doom metal,traditional doom metal,sludge metal,atmospheric sludge metal,sludge,stoner metal,stoner doom,gothic doom metal,occult rock');
+famille(['drone', 'doom'], 'drone,drone metal,drone doom,dark ambient,ritual ambient');
+famille(['avant'], 'avant garde metal,experimental metal,avant garde');
+famille(['avant', 'black'], 'avant garde black metal,experimental black metal');
+famille(['psyche'], 'psychedelic rock,acid rock,space rock,neo psychedelia,psychedelic,heavy psych,stoner rock,krautrock,garage psych');
+famille(['metalcore'], 'metalcore,melodic metalcore,progressive metalcore');
+famille(['metalcore', 'hardcore'], 'mathcore');
+famille(['hardcore', 'metalcore'], 'hardcore punk,hardcore,metallic hardcore,beatdown hardcore,beatdown,new york hardcore,nyhc,melodic hardcore,post hardcore');
+famille(['hardcore', 'thrash', 'heavy'], 'crossover thrash');
+famille(['indus'], 'industrial,industrial metal,industrial rock,neue deutsche harte,ebm,electro industrial,aggrotech,cyber metal,post industrial');
+famille(['nu'], 'nu metal,rap metal,rapcore,funk metal');
+famille(['heavy'], 'heavy metal,traditional heavy metal,nwobhm,new wave of british heavy metal,power metal,speed metal,us power metal,glam metal');
+famille(['thrash', 'heavy'], 'thrash metal,technical thrash metal,thrash');
+famille(['folk'], 'folk metal,folk,neofolk,dark folk,nordic folk,nordic folk music,celtic metal,medieval metal,medieval folk,pagan folk,folk black metal');
+famille(['folk', 'black'], 'viking metal,pagan metal');
+famille(['wave'], 'darkwave,dark wave,coldwave,cold wave,minimal wave,ethereal wave,gothic rock,post punk,goth rock,deathrock,minimal synth');
+famille(['synth'], 'synthwave,retrowave,darksynth,dark synthwave,outrun,chillsynth');
+famille(['rap'], 'hip hop,rap,hip hop rap,gangsta rap,boom bap,east coast hip hop,west coast hip hop,southern hip hop,midwest hip hop,hardcore hip hop,conscious hip hop,alternative hip hop,abstract hip hop,experimental hip hop,political hip hop,jazz rap,pop rap,horrorcore,memphis rap,trap,drill,uk drill,cloud rap,g funk,grime,french hip hop,french rap,rap francais,hip hop francais,uk hip hop,phonk');
+const LARGES = new Set(['hip hop', 'black metal', 'death metal', 'heavy metal', 'doom metal', 'industrial', 'folk', 'hardcore', 'psychedelic']);
+const PARENTS = { postblack: ['black'], brutal: ['death'], deathcore: ['death', 'metalcore'], drone: ['doom'], avant: ['black', 'death'], thrash: ['heavy'] };
+const etiq = (s) => norm(s).replace(/[-–/']/g, ' ').replace(/\s+/g, ' ').trim();
+
+/* Playlists de genre concernees : { cle: playlist } */
+function playlistsAuto() {
+  const lies = new Set(Object.values(etat.artistes)), r = {};
+  for (const [k, noms] of Object.entries(PLAYLISTS_AUTO)) for (const n of noms) { const p = playlists.find((x) => !lies.has(x.id) && norm(sobre(x.nom)) === n); if (p) { r[k] = p; break; } }
+  return r;
+}
+/* genres : [[nom, votes]]. Rend la cle de la playlist la plus proche, ou null en cas de doute. */
+function rapprocher(genres, dispo) {
+  const pts = {};
+  for (const [nom, n] of genres) {
+    const e = etiq(nom), l = (RAPPROCHER[e] || []).filter((k) => dispo[k]), poids = Math.max(1, n) * (LARGES.has(e) ? 1 : 1.4);
+    if (l[0]) pts[l[0]] = (pts[l[0]] || 0) + poids; if (l[1]) pts[l[1]] = (pts[l[1]] || 0) + poids * 0.3;
+  }
+  const t = Object.entries(pts).sort((a, b) => b[1] - a[1]); if (!t.length) return null;
+  let [cle, score] = t[0]; const parent = cle;
+  /* Le sous-genre l'emporte sur le genre large : blackgaze avant black */
+  const enfant = t.find(([k, s]) => (PARENTS[k] || []).includes(parent) && s >= score * 0.4); if (enfant) [cle] = enfant;
+  const rival = t.find(([k]) => k !== cle && k !== parent && !(PARENTS[cle] || []).includes(k) && !(PARENTS[k] || []).includes(cle));
+  return rival && rival[1] > score * 0.87 ? null : cle;
+}
+
+const coffre = { lire: (k, d) => { try { return JSON.parse(localStorage.getItem('ranger.' + k)) || d; } catch (e) { return d; } }, ecrire: (k, v) => { try { localStorage.setItem('ranger.' + k, JSON.stringify(v)); } catch (e) { /* plein */ } } };
+let index = coffre.lire('index', {}), mb = coffre.lire('mb', {}), analyse = null, avancee = '';
+/* Compte les titres de chaque groupe dans tes playlists de genre. Ne relit que celles qui ont change. */
+function analyser() {
+  if (analyse) return analyse;
+  analyse = (async () => {
+    const l = Object.values(playlistsAuto()), ids = new Set(l.map((p) => p.id)); let n = 0;
+    for (const k of Object.keys(index)) if (!ids.has(k)) delete index[k];
+    for (const p of l) {
+      n++; const v = index[p.id]; if (v && v.snap && v.snap === p.snap) continue;
+      avancee = 'Lecture de tes playlists : ' + n + ' sur ' + l.length; dessinerAuto();
+      const a = {};
+      for (let o = 0; ; o += 100) {
+        const r = await api('GET', '/playlists/' + p.id + '/items?limit=100&offset=' + o + '&fields=' + encodeURIComponent('next,items(item(artists(id)))'));
+        for (const x of r.items || []) for (const y of (x.item && x.item.artists) || []) if (y.id) a[y.id] = (a[y.id] || 0) + 1;
+        if (!r.next) break; await dodo(150);
+      }
+      index[p.id] = { snap: p.snap, a }; coffre.ecrire('index', index); await dodo(150);
+    }
+    avancee = l.length + ' playlists de genre suivies';
+  })().catch((e) => { avancee = 'Lecture interrompue : ' + e.message; }).finally(() => { analyse = null; dessinerAuto(); });
+  return analyse;
+}
+/* MusicBrainz : une demande par seconde au plus */
+let tourMB = Promise.resolve();
+function demanderMB(chemin, utile) {
+  let envoye = false;
+  const r = tourMB.then(async () => {
+    /* Titre deja passe : on ne demande rien, pour ne pas faire attendre le titre en cours */
+    if (!utile()) throw new Error('titre passé');
+    envoye = true;
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+    try { const x = await fetch('https://musicbrainz.org/ws/2/' + chemin + '&fmt=json', { signal: ctl.signal }); if (x.status === 404) return null; if (!x.ok) throw new Error('MusicBrainz ' + x.status); return await x.json(); } finally { clearTimeout(t); }
+  });
+  tourMB = r.catch(() => {}).then(() => envoye ? dodo(1100) : null); return r;
+}
+const enCoursMB = new Map();
+function genresMB(a) {
+  const c = mb[a.id]; if (c && (c.g.length || Date.now() - c.le < 2592e6)) return Promise.resolve(c.g);
+  if (!enCoursMB.has(a.id)) enCoursMB.set(a.id, (async () => {
+    const lire = (x) => { const m = {}; for (const g of (x.genres || []).concat(x.tags || [])) if (g.count > 0) m[g.name] = Math.max(m[g.name] || 0, g.count); return Object.entries(m); };
+    let g = []; const utile = () => [courant, file[0]].some((t) => t && t.artistes[0] && t.artistes[0].id === a.id);
+    /* Le lien Spotify evite de confondre deux groupes du meme nom */
+    const u = await demanderMB('url?resource=' + encodeURIComponent('https://open.spotify.com/artist/' + a.id) + '&inc=artist-rels', utile);
+    const rel = u && (u.relations || []).find((x) => x.artist);
+    if (rel) { const x = await demanderMB('artist/' + rel.artist.id + '?inc=genres+tags', utile); if (x) g = lire(x); }
+    else {
+      const s = await demanderMB('artist?limit=10&query=' + encodeURIComponent('artist:"' + a.nom.replace(/["\\]/g, ' ') + '"'), utile);
+      const m = ((s && s.artists) || []).filter((x) => norm(x.name) === norm(a.nom)); if (m.length === 1) g = lire(m[0]);
+    }
+    mb[a.id] = { g, le: Date.now() }; const k = Object.keys(mb); if (k.length > 1500) delete mb[k[0]]; coffre.ecrire('mb', mb); return g;
+  })().finally(() => enCoursMB.delete(a.id)));
+  return enCoursMB.get(a.id);
+}
+/* Rend { ids, source } : les playlists de genre proposees pour ce groupe */
+async function trouverGenre(a) {
+  await pretes(); const dispo = playlistsAuto(), cles = Object.keys(dispo);
+  const h = (etat.habitudes || {})[a.id]; if (h) return { ids: h.filter(parId), source: 'ton choix précédent' };
+  if (analyse) await Promise.race([analyse, dodo(4000)]);
+  const vus = cles.map((k) => [k, ((index[dispo[k].id] || {}).a || {})[a.id] || 0]).filter((x) => x[1]).sort((x, y) => y[1] - x[1]);
+  if (vus.length && (vus.length === 1 || vus[0][1] > vus[1][1])) return { ids: [dispo[vus[0][0]].id], source: 'groupe déjà dans cette playlist' };
+  if (!mb[a.id]) await dodo(400);
+  const g = await genresMB(a), parmi = vus.length ? Object.fromEntries(vus.filter((x) => x[1] === vus[0][1]).map(([k]) => [k, dispo[k]])) : dispo, k = rapprocher(g, parmi) ;
+  const noms = g.slice().sort((x, y) => y[1] - x[1]).slice(0, 3).map((x) => x[0]).join(', ');
+  return { ids: k ? [dispo[k].id] : [], source: g.length ? 'MusicBrainz : ' + noms : 'genre inconnu de MusicBrainz' };
+}
+let proposes = [], propose = null, genreTouche = null, rechercheG = null, dernierAuto = '';
+const cleG = (g) => norm(g.nom);
+/* Les touches de genre, plus la playlist proposee si elle n'a pas de touche */
+function genresVus() { const ids = new Set(etat.genres.map((g) => (playlistGenre(g) || {}).id)); return proposes.filter((g) => !ids.has(g.id)).concat(etat.genres); }
+function proposer() {
+  const t = courant, a = t && t.artistes[0]; proposes = []; propose = null; rechercheG = null; genreTouche = null;
+  if (!etat.auto || !a || t.local) return;
+  const r = trouverGenre(a).then(({ ids, source }) => {
+    if (courant !== t || !etat.auto) return;
+    propose = ids; proposes = ids.map(parId).filter(Boolean).map((p) => ({ nom: p.nom, id: p.id }));
+    dernierAuto = a.nom + ' : ' + (proposes.length ? sobre(proposes[0].nom) : 'aucune playlist') + ' (' + source + ')';
+    if (genreTouche !== t.uri) selG = new Set(genresVus().filter((g) => ids.includes((playlistGenre(g) || g).id)).map(cleG));
+    ids.forEach((id) => contenu({ id }).then(dessiner, () => {}));
+  }).catch((e) => { if (courant === t) dernierAuto = a.nom + ' : recherche impossible (' + (e.message === 'Load failed' || e.message === 'Failed to fetch' ? 'MusicBrainz injoignable' : e.message) + ')'; })
+    .finally(() => { if (rechercheG === r) { rechercheG = null; dessiner(); dessinerAuto(); } });
+  rechercheG = r;
+}
+/* Retient une correction, pour les prochains titres du groupe */
+function retenir(t) {
+  const a = t.artistes[0]; if (!etat.auto || !a || genreTouche !== t.uri || propose === null) return;
+  const ids = genresVus().filter((g) => selG.has(cleG(g))).map((g) => (playlistGenre(g) || g).id).filter(Boolean);
+  if (ids.length === propose.length && ids.every((i) => propose.includes(i))) return;
+  if (!etat.habitudes) etat.habitudes = {}; etat.habitudes[a.id] = ids;
+}
+function dessinerAuto() {
+  $('auto').setAttribute('aria-pressed', !!etat.auto);
+  $('autoInfo').textContent = !etat.auto ? 'Ajoute aussi chaque titre à ta playlist de genre la plus proche, sans jamais en créer.' : [avancee, dernierAuto].filter(Boolean).join('. ') || 'Prêt.';
+}
+function basculerAuto() { etat.auto = !etat.auto; if (!etat.auto) { selG = new Set(); proposes = []; rechercheG = null; dernierAuto = ''; } sauver(); if (etat.auto) pretes().then(() => { analyser(); proposer(); dessiner(); }).catch((e) => avis(e.message)); dessinerAuto(); dessiner(); }
+
 /* ---------- Lecture ---------- */
 let minuterie = null, finTimer = null, vol = false, encore = false, plancher = 1000, bloqueJusqua = 0, activite = Date.now(), lots = 0, fileTimer = null, commandes = Promise.resolve();
 function lireTitre(x) {
@@ -440,7 +601,7 @@ function lireTitre(x) {
 }
 function afficher(t) {
   courant = t; selG = new Set(); selA = new Set(t.artistes.length ? [t.artistes[0].id] : []); faitPour = null; activite = Date.now(); finFlash();
-  etat.dernier = t; sauver(); dessiner(); precharger(); planifierFile();
+  etat.dernier = t; sauver(); proposer(); dessiner(); precharger(); planifierFile();
 }
 /* Sait d'avance si le titre est deja range, pour que « Ranger » soit immediat */
 async function precharger() {
@@ -458,6 +619,7 @@ async function chargerFile(essai) {
     if (!c || c.uri !== t.uri) { if (essai < 3) fileTimer = setTimeout(() => chargerFile(essai + 1), 1500); return; }
     file = (r.queue || []).map(lireTitre); 
     file.slice(0, 2).forEach((x) => { if (x) { new Image().src = x.img; new Image().src = x.mini; } });
+    if (etat.auto && file[0] && file[0].artistes[0]) trouverGenre(file[0].artistes[0]).catch(() => {});
     if (file[0] && file[0].artistes[0]) photo(file[0].artistes[0]).then(chargerImage).catch(() => {});
     clearTimeout(minuterie); sonder();
   } catch (e) { ralentir(e); }
@@ -583,10 +745,10 @@ function dessiner() {
   if (t) remplir($('artistes'), JSON.stringify([t.uri, [...selA]]), () => t.artistes.map((a) => touche(a.nom, selA.has(a.id), () => { bascule(selA, a.id); })));
   /* Plus il y a de genres, plus « Ranger » laisse de place */
   const ng = etat.genres.length; $('panneau').style.setProperty('--hr', ng <= 6 ? 'min(118px,13.5vh)' : ng <= 8 ? 'min(94px,11vh)' : ng <= 11 ? 'min(76px,10vh)' : '60px');
-  $('genres').classList.toggle('seul', !etat.genres.length);
-  remplir($('genres'), JSON.stringify([etat.genres.map((g) => g.nom), [...selG]]), () => {
-    const l = etat.genres.map((g) => touche(sobre(g.nom), selG.has(norm(g.nom)), () => { bascule(selG, norm(g.nom)); const p = playlistGenre(g); if (p && selG.has(norm(g.nom))) contenu(p).then(dessiner, () => {}); }));
-    const plus = touche(etat.genres.length ? 'Autre' : 'Ajouter un genre', false, ouvrirGenres); plus.removeAttribute('aria-pressed'); plus.lastChild.remove(); l.push(plus); return l;
+  $('genres').classList.toggle('seul', !genresVus().length);
+  remplir($('genres'), JSON.stringify([genresVus().map((g) => g.nom), [...selG]]), () => {
+    const l = genresVus().map((g) => touche(sobre(g.nom), selG.has(norm(g.nom)), () => { genreTouche = courant && courant.uri; bascule(selG, norm(g.nom)); const p = playlistGenre(g); if (p && selG.has(norm(g.nom))) contenu(p).then(dessiner, () => {}); }));
+    const plus = touche(genresVus().length ? 'Autre' : 'Ajouter un genre', false, ouvrirGenres); plus.removeAttribute('aria-pressed'); plus.lastChild.remove(); l.push(plus); return l;
   });
   const c = cibles(), fait = t && faitPour === t.uri;
   const infos = c.map((x) => {
@@ -599,13 +761,13 @@ function dessiner() {
   $('ranger').classList.toggle('fait', !!fait || tous);
   $('rangerTxt').textContent = occupe ? 'Rangement…' : fait ? 'Rangé' : tous ? 'Déjà rangé' : 'Ranger';
   $('vers').textContent = !t ? '' : t.local ? 'Fichier local : Spotify ne permet pas de le ranger' : !confirme ? 'Vérification du titre en cours…' : !c.length ? 'Choisis au moins une playlist'
-    : (fait || tous ? 'Dans ' : 'Vers ') + infos.map((i) => i.nom + (i.creer ? ' (à créer)' : i.deja && !fait && !tous ? ' (déjà dedans)' : '')).join(', ') + (situation && !fait ? '. ' + situation : '');
+    : (fait || tous ? 'Dans ' : 'Vers ') + infos.map((i) => i.nom + (i.creer ? ' (à créer)' : i.deja && !fait && !tous ? ' (déjà dedans)' : '')).join(', ') + (rechercheG && !fait ? ' + genre en recherche…' : '') + (situation && !fait ? '. ' + situation : '');
   if (sport) {
     const ok = !!fait || tous;
     $('sTitre').textContent = $('titre').textContent; $('sSous').textContent = $('sous').textContent; image($('sImg'), t ? t.mini : '');
     $('sRanger').disabled = $('ranger').disabled; $('sRanger').classList.toggle('fait', ok);
     $('sTxt').textContent = occupe ? 'Un instant…' : fait ? 'Rangé' : tous ? 'Déjà rangé' : 'Ranger';
-    $('sOu').textContent = infos.length ? 'chez ' + infos[0].nom + (infos[0].creer ? ' (à créer)' : '') : $('vers').textContent;
+    $('sOu').textContent = infos.length ? 'chez ' + infos[0].nom + (infos[0].creer ? ' (à créer)' : '') + infos.slice(1).map((i) => ' + ' + i.nom).join('') : $('vers').textContent;
     $('sAnnuler').style.visibility = dernierRangement ? '' : 'hidden'; $('sAnnuler').disabled = occupe;
   }
   $('annuler').hidden = !dernierRangement; $('annuler').disabled = occupe;
@@ -636,6 +798,7 @@ function quitterSport() { sport = false; faitPour = null; finFlash(); $('voletSp
 const THEMES = [['noire', 'Noire'], ['alu', 'Aluminium'], ['noyer', 'Noyer'], ['blanche', 'Blanche'], ['rouge', 'Vinyle rouge']];
 function theme() { const t = THEMES.some((x) => x[0] === etat.theme) ? etat.theme : 'noire'; $('appli').dataset.theme = t; return t; }
 function ouvrirOptions() {
+  dessinerAuto();
   const actuel = theme();
   $('themes').replaceChildren(...THEMES.map(([id, nom]) => {
     const b = document.createElement('button'), i = document.createElement('i'); b.className = 'theme'; b.setAttribute('aria-pressed', id === actuel); i.dataset.theme = id;
@@ -657,7 +820,7 @@ function ajouterGenre() {
   const nom = $('nouveau').value.replace(/\s+/g, ' ').trim(); if (!nom) return;
   let g = etat.genres.find((x) => norm(sobre(x.nom)) === norm(sobre(nom)));
   if (!g) { g = { nom, id: null }; const p = playlistGenre(g); if (p) { g.id = p.id; g.nom = p.nom; } etat.genres.push(g); }
-  if (courant) { selG.add(norm(g.nom)); faitPour = null; }
+  if (courant) { selG.add(norm(g.nom)); faitPour = null; genreTouche = courant.uri; }
   $('nouveau').blur(); $('voletGenre').hidden = true; sauver(); dessiner();
 }
 
@@ -708,7 +871,7 @@ async function rangerLikes() {
 /* ---------- Demarrage ---------- */
 $('ranger').onclick = ranger; $('lectureD').onclick = $('lectureP').onclick = lecture; $('annuler').onclick = annuler; $('suiv').onclick = () => sauter('next'); $('prec').onclick = () => sauter('previous');
 $('vue').onclick = () => { etat.vue = etat.vue === 'platine' ? 'pochette' : 'platine'; sauver(); dessiner(); };
-$('likes').onclick = ouvrirLikes; $('options').onclick = ouvrirOptions; $('sport').onclick = entrerSport; $('sQuitter').onclick = quitterSport;
+$('likes').onclick = ouvrirLikes; $('options').onclick = ouvrirOptions; $('auto').onclick = basculerAuto; $('sport').onclick = entrerSport; $('sQuitter').onclick = quitterSport;
 $('sRanger').onclick = ranger; $('sPrec').onclick = () => sauter('previous'); $('sSuiv').onclick = () => sauter('next'); $('sAnnuler').onclick = () => { finFlash(); annuler(); }; $('versSpotify').onclick = () => natif('ouvrir').catch(() => {}); $('rangerLikes').onclick = rangerLikes; $('creer').onclick = ajouterGenre;
 $('nouveau').oninput = listerGenres;
 $('nouveau').onkeydown = (e) => { if (e.key === 'Enter') ajouterGenre(); };
@@ -727,7 +890,7 @@ document.addEventListener('visibilitychange', () => {
   if (!(await ouvrirSession())) return;
   etat = Object.assign(etat, lire('etat') || {});
   if (etat.dernier) { courant = etat.dernier; selA = new Set(courant.artistes.slice(0, 1).map((a) => a.id)); }
-  theme(); dessiner(); sonder(); if (courant) planifierFile();
+  theme(); dessinerAuto(); if (courant) proposer(); dessiner(); sonder(); if (courant) planifierFile();
   chargerPlaylists().then(precharger).catch((e) => { if (!e.reconnexion) avis(e.message); });
 })();
 </script>
