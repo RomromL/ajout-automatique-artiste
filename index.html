@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src 'self' https: data:; connect-src https://musicbrainz.org https://api.spotify.com https://accounts.spotify.com">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src data:; img-src 'self' https: data:; connect-src https://musicbrainz.org https://api.spotify.com https://accounts.spotify.com 'self'">
 <title>Ajout automatique artiste</title>
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
@@ -60,7 +60,7 @@ button:focus-visible{outline:2px solid var(--led);outline-offset:2px}
 #lectureP{position:relative}
 #reprendre{position:absolute;left:50%;top:50%;width:80px;height:80px;margin:-40px 0 0 -40px;opacity:0;transition:opacity .2s}
 .pause #reprendre{opacity:1}.pause #grande{opacity:.6}
-#panneau{flex:0 0 auto;padding:14px 22px max(6px,calc(env(safe-area-inset-bottom) - 8px));border-top:1px solid var(--filet);background:var(--pan)}
+#panneau{flex:0 0 auto;padding:14px 22px max(2px,calc(env(safe-area-inset-bottom) - 16px));border-top:1px solid var(--filet);background:var(--pan)}
 #fiche{display:flex;gap:14px;align-items:center;min-height:64px}
 #vignette{width:64px;height:64px;flex-shrink:0;object-fit:contain;background:var(--puits)}
 #fiche>div{min-width:0;flex:1}
@@ -82,6 +82,7 @@ h1{font-size:34px;line-height:38px;padding-bottom:5px;margin-bottom:-5px;white-s
 .touche{min-height:44px;padding:0 10px;border-radius:3px;background:var(--touche);box-shadow:var(--haut);display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:16px;font-weight:500;text-align:left}
 .touche span:first-child{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .touche[aria-pressed=true]{background:var(--enfonce);box-shadow:var(--bas)}
+.propose{outline:1.5px solid var(--led);outline-offset:-3px}
 .led{width:7px;height:7px;flex-shrink:0;border-radius:50%;background:var(--eteint)}
 [aria-pressed=true] .led{background:var(--led)}
 #commandes{grid-template-columns:1fr 1fr;margin-top:2px}
@@ -155,12 +156,12 @@ h2{font-size:30px;line-height:36px}
 <div id="artistes" class="puits" hidden></div>
 <div id="genres" class="puits"></div>
 <div id="vers" aria-live="polite"></div>
-<div id="pied"><button id="vue" class="lien">Pochette</button><button id="annuler" class="lien" hidden>Annuler</button><button id="likes" class="lien">Likes</button><button id="sport" class="lien">Sport</button><button id="options" class="lien">Options</button></div>
 <div id="commandes" class="puits">
 <button id="prec" class="saut" aria-label="Titre précédent"><svg width="26" height="20" viewBox="0 0 26 20" fill="currentColor"><path d="M2 1h3v18H2zM24 1v18L7 10z"/></svg></button>
 <button id="suiv" class="saut" aria-label="Titre suivant"><svg width="26" height="20" viewBox="0 0 26 20" fill="currentColor"><path d="M21 1h3v18h-3zM2 1v18l17-9z"/></svg></button>
 <button id="ranger" disabled><span id="rangerTxt">Ranger</span><span class="led"></span></button>
 </div>
+<div id="pied"><button id="vue" class="lien">Pochette</button><button id="annuler" class="lien" hidden>Annuler</button><button id="likes" class="lien">Likes</button><button id="sport" class="lien">Sport</button><button id="options" class="lien">Options</button></div>
 </section>
 </main>
 <section id="voletSport" class="volet" hidden>
@@ -184,7 +185,8 @@ h2{font-size:30px;line-height:36px}
 <div id="themes"></div>
 </div>
 <button id="deconnexion" class="lien">Se déconnecter de Spotify</button>
-<p style="text-align:center;font-size:14px;margin:0">Version web 9</p>
+<p style="text-align:center;font-size:14px;margin:0">Version web 11</p>
+<p id="mesures" style="text-align:center;font-size:12px;margin:0"></p>
 </section>
 <section id="voletLikes" class="volet" hidden>
 <header><h2>Mes likes</h2><button class="lien" data-fermer>Fermer</button></header>
@@ -210,7 +212,8 @@ h2{font-size:30px;line-height:36px}
 const $ = (id) => document.getElementById(id);
 function hauteur() {
   const manque = screen.height - innerHeight, debout = innerHeight > innerWidth;
-  if (navigator.standalone && debout && manque > 0 && manque <= 70) document.documentElement.style.setProperty('--h', screen.height + 'px'); else document.documentElement.style.removeProperty('--h');
+  const seule = navigator.standalone || matchMedia('(display-mode: standalone)').matches;
+  if (seule && debout && manque <= 70 && screen.height > screen.width && 'ontouchend' in document) document.documentElement.style.setProperty('--h', screen.height + 'px'); else document.documentElement.style.removeProperty('--h');
 }
 hauteur();
 
@@ -240,6 +243,19 @@ async function natif(type, data) {
   }
   throw new Erreur('Pas de connexion Internet.');
 }
+const VERSION = Number((document.body.innerHTML.match(/>Version web (\d+)</) || [])[1]);
+let verifiee = 0;
+async function mettreAJour() {
+  if (Date.now() - verifiee < 60000) return; verifiee = Date.now();
+  try {
+    const r = await fetch(ADRESSE + '?v=' + Date.now(), { cache: 'no-store' }); if (!r.ok) return;
+    const h = await r.text(), n = Number((h.match(/>Version web (\d+)</) || [])[1]);
+    if (!(n > VERSION) || !h.trim().endsWith('</html>')) return;
+    const fini = () => { if (occupe || likesOccupe || document.querySelector('.volet:not([hidden])')) { setTimeout(fini, 3000); return; } garder('maj', n); location.replace(ADRESSE + '?maj=' + n); };
+    if (lire('maj') === n && new URLSearchParams(location.search).get('maj') === String(n)) return;
+    fini();
+  } catch (e) { /* hors ligne */ }
+}
 function montrerConnexion() { $('adresse').value = ADRESSE; $('client').value = lire('client') || ''; $('conseil').hidden = navigator.standalone !== false; $('voletConnexion').hidden = false; }
 async function connecter() {
   const id = $('client').value.trim(); if (!/^[0-9a-f]{32}$/i.test(id)) { avis('Le Client ID fait 32 caractères, avec des chiffres et des lettres de a à f.'); return; }
@@ -259,6 +275,7 @@ async function terminer(q) {
 }
 async function copier(txt) { try { await navigator.clipboard.writeText(txt); avis('Adresse copiée.'); } catch (e) { $('adresse').focus(); $('adresse').select(); avis('Copie l’adresse sélectionnée.'); } }
 async function ouvrirSession() {
+  mettreAJour();
   const q = new URLSearchParams(location.search), complete = location.href;
   if (q.has('code') || q.has('error')) {
     history.replaceState(null, '', ADRESSE);
@@ -405,12 +422,14 @@ function cibles() {
 async function ranger() {
   const t = courant; let c = cibles(); if (!t || !c.length || occupe || !confirme) return;
   occupe = true; dessiner();
-  if (rechercheG && genreTouche !== t.uri) { await Promise.race([rechercheG, dodo(5000)]); if (courant === t) c = cibles(); }
+  let tard = false;
+  if (rechercheG && genreTouche !== t.uri) { const r = rechercheG; tard = await Promise.race([r.then(() => false), dodo(3000).then(() => true)]); if (courant === t) c = cibles(); }
   if (courant === t && !sport) retenir(t);
   const bilan = { ajouts: [], deja: [] };
   try {
     await pretes();
     for (const x of c) await rangerDans(t, x, bilan);
+    if (tard) completer(t, t.artistes[0]);
     noter(t.uri); if (courant === t) { faitPour = t.uri; if (sport) flash(); }
     const n = bilan.ajouts.map((a) => a.pl.nom);
     if (courant !== t) avis(t.titre + (n.length ? ' : rangé dans ' + n.join(', ') : ' : déjà rangé'));
@@ -423,7 +442,7 @@ async function ranger() {
   }
 }
 async function annuler() {
-  const d = dernierRangement; if (!d || occupe) return; occupe = true; dessiner();
+  const d = dernierRangement; if (!d || occupe) return; attentes.clear(); occupe = true; dessiner();
   const par = new Map(); for (const a of d.ajouts) { if (!par.has(a.pl.id)) par.set(a.pl.id, []); par.get(a.pl.id).push(a.uri); }
   try {
     for (const [id, uris] of par) {
@@ -537,7 +556,7 @@ function genresMB(a) {
   const c = mb[a.id]; if (c && (c.g.length || Date.now() - c.le < 2592e6)) return Promise.resolve(c.g);
   if (!enCoursMB.has(a.id)) enCoursMB.set(a.id, (async () => {
     const lire = (x) => { const m = {}; for (const g of (x.genres || []).concat(x.tags || [])) if (g.count > 0) m[g.name] = Math.max(m[g.name] || 0, g.count); return Object.entries(m); };
-    let g = []; const utile = () => [courant, file[0]].some((t) => t && t.artistes[0] && t.artistes[0].id === a.id);
+    let g = []; const utile = () => attentes.has(a.id) || [courant, file[0]].some((t) => t && t.artistes[0] && t.artistes[0].id === a.id);
     /* Le lien Spotify evite de confondre deux groupes du meme nom */
     const u = await demanderMB('url?resource=' + encodeURIComponent('https://open.spotify.com/artist/' + a.id) + '&inc=artist-rels', utile);
     const rel = u && (u.relations || []).find((x) => x.artist);
@@ -562,10 +581,40 @@ async function trouverGenre(a) {
   const noms = g.slice().sort((x, y) => y[1] - x[1]).slice(0, 3).map((x) => x[0]).join(', ');
   return { ids: k ? [dispo[k].id] : [], source: g.length ? 'MusicBrainz : ' + noms : 'genre inconnu de MusicBrainz' };
 }
+const attentes = new Set();
+/* Le genre est arrive apres le rangement chez l'artiste : on complete */
+async function completer(t, a) {
+  attentes.add(a.id);
+  try {
+    const { ids } = await trouverGenre(a), faits = [];
+    for (const id of ids) {
+      const pl = parId(id); if (!pl || !attentes.has(a.id) || genreTouche === t.uri) break;
+      const uris = await contenu(pl); if (dedans(uris, t) || !attentes.has(a.id)) continue;
+      await api('POST', '/playlists/' + pl.id + '/items', { uris: [t.uri] }); uris.add(t.uri); faits.push(pl);
+    }
+    if (faits.length) {
+      if (dernierRangement && dernierRangement.ajouts.some((x) => x.uri === t.uri)) dernierRangement.ajouts.push(...faits.map((pl) => ({ pl, uri: t.uri }))); else dernierRangement = { ajouts: faits.map((pl) => ({ pl, uri: t.uri })) };
+      avis(t.titre + ' : aussi ajouté à ' + faits.map((pl) => sobre(pl.nom)).join(', '));
+    }
+  } catch (e) { /* genre introuvable : le titre reste chez l'artiste */ }
+  attentes.delete(a.id); dessiner();
+}
 let proposes = [], propose = null, genreTouche = null, rechercheG = null, dernierAuto = '';
 const cleG = (g) => norm(g.nom);
 /* Les touches de genre, plus la playlist proposee si elle n'a pas de touche */
 function genresVus() { const ids = new Set(etat.genres.map((g) => (playlistGenre(g) || {}).id)); return proposes.filter((g) => !ids.has(g.id)).concat(etat.genres); }
+/* Touches affichees. La proposition se met en dernier ; si elle creait une rangee, elle prend la place
+   de la derniere touche eteinte, le temps du titre. Refusee, elle rend la place. */
+function touchesVues() {
+  const tous = genresVus(), siens = etat.genres.slice(), plus = tous.filter((g) => !siens.includes(g)), rangs = (n) => Math.ceil((n + 1) / 3);
+  if (!plus.length) return siens;
+  if (rangs(siens.length + plus.length) <= rangs(siens.length)) return siens.concat(plus);
+  const montres = plus.filter((g) => selG.has(cleG(g)));
+  while (montres.length && rangs(siens.length + montres.length) > rangs(etat.genres.length)) {
+    let i = siens.length - 1; while (i >= 0 && selG.has(cleG(siens[i]))) i--; if (i < 0) break; siens.splice(i, 1);
+  }
+  return siens.concat(montres);
+}
 function proposer() {
   const t = courant, a = t && t.artistes[0]; proposes = []; propose = null; rechercheG = null; genreTouche = null;
   if (!etat.auto || !a || t.local) return;
@@ -574,6 +623,7 @@ function proposer() {
     propose = ids; proposes = ids.map(parId).filter(Boolean).map((p) => ({ nom: p.nom, id: p.id }));
     dernierAuto = a.nom + ' : ' + (proposes.length ? sobre(proposes[0].nom) : 'aucune playlist') + ' (' + source + ')';
     if (genreTouche !== t.uri) selG = new Set(genresVus().filter((g) => ids.includes((playlistGenre(g) || g).id)).map(cleG));
+    if (faitPour === t.uri && ids.length && !attentes.has(a.id)) faitPour = null;
     ids.forEach((id) => contenu({ id }).then(dessiner, () => {}));
   }).catch((e) => { if (courant === t) dernierAuto = a.nom + ' : recherche impossible (' + (e.message === 'Load failed' || e.message === 'Failed to fetch' ? 'MusicBrainz injoignable' : e.message) + ')'; })
     .finally(() => { if (rechercheG === r) { rechercheG = null; dessiner(); dessinerAuto(); } });
@@ -743,25 +793,27 @@ function dessiner() {
   } else if (confirme) { $('titre').textContent = 'Rien en lecture'; $('sous').textContent = 'Lance un titre dans Spotify.'; image($('vignette'), ''); image($('grande'), ''); }
   $('artistes').hidden = !t || t.artistes.length < 2;
   if (t) remplir($('artistes'), JSON.stringify([t.uri, [...selA]]), () => t.artistes.map((a) => touche(a.nom, selA.has(a.id), () => { bascule(selA, a.id); })));
-  /* Plus il y a de genres, plus « Ranger » laisse de place */
-  const ng = etat.genres.length; $('panneau').style.setProperty('--hr', ng <= 6 ? 'min(118px,13.5vh)' : ng <= 8 ? 'min(94px,11vh)' : ng <= 11 ? 'min(76px,10vh)' : '60px');
-  $('genres').classList.toggle('seul', !genresVus().length);
-  remplir($('genres'), JSON.stringify([genresVus().map((g) => g.nom), [...selG]]), () => {
-    const l = genresVus().map((g) => touche(sobre(g.nom), selG.has(norm(g.nom)), () => { genreTouche = courant && courant.uri; bascule(selG, norm(g.nom)); const p = playlistGenre(g); if (p && selG.has(norm(g.nom))) contenu(p).then(dessiner, () => {}); }));
-    const plus = touche(genresVus().length ? 'Autre' : 'Ajouter un genre', false, ouvrirGenres); plus.removeAttribute('aria-pressed'); plus.lastChild.remove(); l.push(plus); return l;
+  /* Chaque rangee de genres au-dela de la 2e est prise sur « Ranger » : le reste ne bouge pas */
+  const rangees = Math.ceil((touchesVues().length + 1) / 3); $('panneau').style.setProperty('--hr', 'max(56px,calc(min(118px,13.5vh) - ' + Math.max(0, rangees - 2) * 47 + 'px))');
+  $('genres').classList.toggle('seul', !touchesVues().length);
+  remplir($('genres'), JSON.stringify([touchesVues().map((g) => g.nom), [...selG]]), () => {
+    const l = touchesVues().map((g) => touche(sobre(g.nom), selG.has(norm(g.nom)), () => { genreTouche = courant && courant.uri; bascule(selG, norm(g.nom)); const p = playlistGenre(g); if (p && selG.has(norm(g.nom))) contenu(p).then(dessiner, () => {}); }));
+    touchesVues().forEach((g, n) => { if (!etat.genres.includes(g)) l[n].classList.add('propose'); });
+    const plus = touche(touchesVues().length ? 'Autre' : 'Ajouter un genre', false, ouvrirGenres); plus.removeAttribute('aria-pressed'); plus.lastChild.remove(); l.push(plus); return l;
   });
   const c = cibles(), fait = t && faitPour === t.uri;
   const infos = c.map((x) => {
-    const nom = x.artiste ? x.artiste.nom : x.genre.nom; if (!chargeesLe) return { nom };
+    const nom = x.artiste ? x.artiste.nom : x.genre.nom; if (!chargeesLe) return { nom, genre: !!x.genre };
     const p = x.artiste ? playlistArtiste(x.artiste) : playlistGenre(x.genre), k = p && contenus.get(p.id);
-    return { nom: x.genre ? sobre(p ? p.nom : nom) : p ? p.nom : nom, creer: !p, deja: !!(k && dedans(k.uris, t)) };
+    return { nom: x.genre ? sobre(p ? p.nom : nom) : p ? p.nom : nom, creer: !p, genre: !!x.genre, deja: !!(k && dedans(k.uris, t)) };
   });
   const tous = infos.length > 0 && infos.every((i) => i.deja);
+  const reste = infos.some((i) => i.deja) && infos.every((i) => i.deja || i.genre);
   $('ranger').disabled = !t || t.local || !confirme || occupe || !c.length;
   $('ranger').classList.toggle('fait', !!fait || tous);
-  $('rangerTxt').textContent = occupe ? 'Rangement…' : fait ? 'Rangé' : tous ? 'Déjà rangé' : 'Ranger';
+  $('rangerTxt').textContent = occupe ? 'Rangement…' : fait ? 'Rangé' : tous ? 'Déjà rangé' : reste ? 'Ajouter au genre' : 'Ranger';
   $('vers').textContent = !t ? '' : t.local ? 'Fichier local : Spotify ne permet pas de le ranger' : !confirme ? 'Vérification du titre en cours…' : !c.length ? 'Choisis au moins une playlist'
-    : (fait || tous ? 'Dans ' : 'Vers ') + infos.map((i) => i.nom + (i.creer ? ' (à créer)' : i.deja && !fait && !tous ? ' (déjà dedans)' : '')).join(', ') + (rechercheG && !fait ? ' + genre en recherche…' : '') + (situation && !fait ? '. ' + situation : '');
+    : (fait || tous ? 'Dans ' : 'Vers ') + infos.map((i) => i.nom + (i.creer ? ' (à créer)' : i.deja && !fait && !tous ? ' (déjà dedans)' : '')).join(', ') + (rechercheG || (t.artistes[0] && attentes.has(t.artistes[0].id)) ? ' + genre en recherche…' : (fait || tous) && !infos.some((i) => i.genre) ? '. Touche un genre pour l’ajouter' : '') + (situation && !fait ? '. ' + situation : '');
   if (sport) {
     const ok = !!fait || tous;
     $('sTitre').textContent = $('titre').textContent; $('sSous').textContent = $('sous').textContent; image($('sImg'), t ? t.mini : '');
@@ -804,6 +856,7 @@ function ouvrirOptions() {
     const b = document.createElement('button'), i = document.createElement('i'); b.className = 'theme'; b.setAttribute('aria-pressed', id === actuel); i.dataset.theme = id;
     b.append(i, nom); b.onclick = () => { etat.theme = id; sauver(); ouvrirOptions(); }; return b;
   }));
+  $('mesures').textContent = 'Écran ' + screen.height + ', page ' + innerHeight + ', affichage ' + $('appli').offsetHeight;
   $('voletOptions').hidden = false;
 }
 
@@ -879,6 +932,7 @@ document.querySelectorAll('[data-fermer]').forEach((b) => { b.onclick = () => { 
 $('deconnexion').onclick = async () => { await natif('deconnexion'); clearTimeout(minuterie); bloqueJusqua = Infinity; $('voletOptions').hidden = true; avis('Déconnecté. Ferme l’appli, puis relance-la pour te reconnecter.'); };
 addEventListener('resize', () => { hauteur(); cadrer(); }); if (window.ResizeObserver) new ResizeObserver(cadrer).observe($('scene'));
 document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) mettreAJour();
   if (!$('voletConnexion').hidden) return;
   if (document.hidden) { clearTimeout(minuterie); clearTimeout(finTimer); return; }
   garderAllume(); confirme = false; activite = Date.now(); passes.clear(); file = []; lots++; dessiner(); sonder(); planifierFile();
