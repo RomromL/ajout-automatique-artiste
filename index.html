@@ -213,7 +213,7 @@ h2{font-size:30px;line-height:36px}
 <button id="jTester" class="plein" style="width:100%;margin-top:12px">Enregistrer et tester</button>
 </div>
 <button id="deconnexion" class="lien">Se déconnecter de Spotify</button>
-<p style="text-align:center;font-size:14px;margin:0">Version web 13</p>
+<p style="text-align:center;font-size:14px;margin:0">Version web 14</p>
 <p id="mesures" style="text-align:center;font-size:12px;margin:0"></p>
 </section>
 <section id="voletVinyle" class="volet" hidden>
@@ -803,7 +803,10 @@ async function sonder() {
     const garde = position(); joue = souhait ? souhait.v : lu; if (r === null) caler(garde);
     if (t) {
       const p = passes.get(t.uri);
-      if (courant && t.uri === courant.uri) { confirme = true; passes.clear(); }
+      if (courant && t.uri === courant.uri) {
+        if (!courant.album || !courant.album.id || !courant.rang) { Object.assign(courant, { album: t.album, rang: t.rang, img: t.img, mini: t.mini, duree: t.duree }); sauver(); }
+        confirme = true; passes.clear();
+      }
       else if (!(p && Date.now() - p < 5000) && lot === lots) { if (courant) lots++; file = []; passes.clear(); confirme = true; afficher(t); }
       if (courant && t.uri === courant.uri && Date.now() > calme) caler((r.progress_ms || 0) + (lu ? rtt / 2 : 0));
       if (contexte && t.album && contexte === 'spotify:album:' + t.album.id && etat.vue === 'platine') lireAlbum(t.album.id);
@@ -959,7 +962,7 @@ function dessiner() {
     $('sAnnuler').style.visibility = dernierRangement ? '' : 'hidden'; $('sAnnuler').disabled = occupe;
   }
   if (!platine) $('face').hidden = true; progresser();
-  $('vinyle').hidden = !t || !t.album || t.local;
+  $('vinyle').hidden = !t;
   $('annuler').hidden = !dernierRangement; $('annuler').disabled = occupe;
   cadrer();
 }
@@ -1005,10 +1008,10 @@ const cleAlbum = (a, t) => norm(a || '') + '|' + norm((t || '').replace(/\s*[([]
 let vinyleDe = null, priorite = 'moyenne', vOccupe = false;
 function ouvrirVinyle() {
   if (!carnet()) { ouvrirOptions(); $('jInfo').scrollIntoView({ block: 'center' }); avis('Relie d’abord ta liste de vinyles, ici dans Options.'); return; }
-  const t = courant; if (!t || !t.album) { avis('Album inconnu pour ce titre.'); return; }
+  const t = courant; if (!t) return; const al = t.album || { nom: '', type: '', artiste: '' };
   vinyleDe = t; priorite = 'moyenne';
-  $('vArtiste').value = t.album.artiste && norm(t.album.artiste) !== 'various artists' ? t.album.artiste : (t.artistes[0] || {}).nom || ''; $('vTitre').value = t.album.nom; image($('vImg'), t.img);
-  $('vNote').textContent = t.album.type === 'single' ? 'Spotify classe ce disque comme single ou EP. Corrige le titre si tu vises un album.' : t.album.type === 'compilation' ? 'C’est une compilation. Corrige le titre si tu vises l’album d’origine.' : '';
+  $('vArtiste').value = al.artiste && norm(al.artiste) !== 'various artists' ? al.artiste : (t.artistes[0] || {}).nom || ''; $('vTitre').value = al.nom; image($('vImg'), t.img);
+  $('vNote').textContent = !al.nom ? 'Album inconnu. Écris son titre.' : al.type === 'single' ? 'Spotify classe ce disque comme single ou EP. Corrige le titre si tu vises un album.' : al.type === 'compilation' ? 'C’est une compilation. Corrige le titre si tu vises l’album d’origine.' : '';
   dessinerVinyle(); $('voletVinyle').hidden = false;
 }
 function dessinerVinyle() {
@@ -1021,12 +1024,14 @@ async function envoyerVinyle() {
   vOccupe = true; dessinerVinyle();
   try {
     const d = await lireVinyles(), k = cleAlbum(artist, title), meme = (x) => x && cleAlbum(x.artist, x.title) === k;
-    if (d.wish.some(meme)) avis(title + ' est déjà dans tes envies.');
+    const la = d.wish.find(meme);
+    if (la && (la.priority || 'moyenne') !== priorite) { la.priority = priorite; la.updatedAt = d._updatedAt = Date.now(); await jsonbin('PUT', d); avis(title + ' était déjà dans tes envies. Priorité changée : ' + priorite + '.'); }
+    else if (la) avis(title + ' est déjà dans tes envies, en priorité ' + priorite + '.');
     else if (d.pre.some(meme)) avis(title + ' est déjà dans tes achats ou précommandes.');
     else {
-      const id = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), le = Date.now(), memeTitre = vinyleDe && title === vinyleDe.album.nom;
+      const id = 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8), le = Date.now(), memeTitre = vinyleDe && vinyleDe.album && title === vinyleDe.album.nom;
       d.wish.unshift({ id, updatedAt: le, artUrl: memeTitre ? vinyleDe.img : '', artist, title, priority: priorite, label: '', discogs: '' }); d._updatedAt = le;
-      await jsonbin('PUT', d); avis(title + ' est dans tes envies.', 'Annuler', () => retirerVinyle(id, title));
+      await jsonbin('PUT', d); avis(title + ' est dans tes envies, en priorité ' + priorite + '.', 'Annuler', () => retirerVinyle(id, title));
     }
     $('voletVinyle').hidden = true;
   } catch (e) { avis(e.message); }
