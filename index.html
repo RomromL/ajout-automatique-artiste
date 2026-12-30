@@ -321,7 +321,7 @@ button.opt:active{background:var(--enfonce)}
 <button id="transfert" class="opt"><span><b>Copier mes réglages</b><small>Vers une autre icône ou un autre appareil</small></span></button>
 <button id="deconnexion" class="opt"><span><b>Se déconnecter de Spotify</b></span></button>
 </div>
-<p style="text-align:center;font-size:14px;margin:18px 0 0">Version web 17</p>
+<p style="text-align:center;font-size:14px;margin:18px 0 0">Version web 19</p>
 <p id="mesures" style="text-align:center;font-size:12px;margin:0"></p>
 </div>
 </section>
@@ -512,8 +512,15 @@ async function envoyer(methode, chemin, corps, acces) {
   }
   return natif('api', { methode, url, corps: corps || null, acces });
 }
+/* Une pause longue demandee par Spotify est gardee meme si on ferme l'appli : insister l'allonge. Notee par famille d'adresses. */
+const rayon = (chemin) => { const p = chemin.split('?')[0].split('/').filter(Boolean); return p[0] === 'me' ? 'me/' + (p[1] || '') : p[0]; };
+let pauses = {}; try { pauses = JSON.parse(localStorage.getItem('pausesSpotify')) || {}; } catch (e) { pauses = {}; }
+function motPause(s) {
+  if (s < 5400) return 'Spotify demande de ralentir. Réessaie dans ' + (s < 90 ? Math.ceil(s) + ' s.' : Math.ceil(s / 60) + ' min.');
+  const d = new Date(Date.now() + s * 1000); return 'Spotify demande une pause. Réessaie ' + (d.getDate() === new Date().getDate() ? 'vers ' : 'le ' + d.getDate() + ' vers ') + d.getHours() + ' h ' + String(d.getMinutes()).padStart(2, '0') + '.';
+}
 async function api(methode, chemin, corps, sansAttente) {
-  let force = false;
+  let force = false; const reste = ((pauses[rayon(chemin)] || 0) - Date.now()) / 1000; if (reste > 0) throw new Erreur(motPause(reste), { status: 429, attente: reste });
   for (let essai = 0; ; essai++) {
     const acces = await obtenirJeton(force);
     const r = await envoyer(methode, chemin, corps, acces);
@@ -522,9 +529,10 @@ async function api(methode, chemin, corps, sansAttente) {
     if (r.status === 401 && !force) { force = true; continue; }
     const raison = (j && (j.reason || (j.error && j.error.reason))) || '';
     if (r.status === 429) {
-      const s = r.attente || 10;
+      const s = r.attente || (raison === 'QUOTA_EXCEEDED' ? 3600 : 10);
       if (!sansAttente && raison !== 'QUOTA_EXCEEDED' && s <= 10 && essai < 3) { await dodo(s * 1000 + 200); continue; }
-      throw new Erreur('Spotify demande de ralentir. Réessaie dans ' + (s < 90 ? s + ' s.' : Math.ceil(s / 60) + ' min.'), { status: 429, attente: s });
+if (s > 15) { pauses[rayon(chemin)] = Date.now() + s * 1000; try { localStorage.setItem('pausesSpotify', JSON.stringify(pauses)); } catch (e) { /* tant pis */ } }
+      throw new Erreur(motPause(s), { status: 429, attente: s });
     }
     const detail = (j && j.error && j.error.message) || '';
     throw new Erreur(r.status === 403 ? 'Spotify refuse cette action' + (detail ? ' (' + detail + ')' : '') + '.' : r.status === 401 ? 'La connexion à Spotify a expiré.' : r.status >= 500 ? 'Spotify a un souci passager. Réessaie.' : 'Erreur Spotify ' + r.status + (detail ? ' (' + detail + ')' : ''), { status: r.status, raison });
@@ -952,13 +960,13 @@ function avancer() {
   afficher(s); return true;
 }
 function ralentir(e) {
-  if (e.status === 429) { bloqueJusqua = Date.now() + e.attente * 1000; plancher = Math.min(plancher * 2, 10000); if (e.attente > 15) avis(e.message); }
+  if (e.status === 429) { bloqueJusqua = Date.now() + e.attente * 1000; plancher = Math.min(plancher * 2, 10000); if (e.attente > 15) { avis(e.message); situation = e.message; dessiner(); if (!courant) { $('titre').textContent = 'Spotify en pause'; $('sous').textContent = e.message.replace(/^.*?\. /, ''); } } }
 }
 async function sonder() {
   clearTimeout(minuterie);
   if (document.hidden) { minuterie = setTimeout(sonder, 500); return; }
   if (vol) { encore = true; return; }
-  if (Date.now() < bloqueJusqua) { minuterie = setTimeout(sonder, bloqueJusqua - Date.now() + 100); return; }
+  if (Date.now() < bloqueJusqua) { minuterie = setTimeout(sonder, Math.min(60000, bloqueJusqua - Date.now() + 100)); return; }
   vol = true; const lot = lots, debut = Date.now(); let delai = plancher;
   try {
     const r = await api('GET', '/me/player', null, true), rtt = Date.now() - debut;
